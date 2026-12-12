@@ -3,17 +3,22 @@
 内容依据：方案.md（冻结版）。公式以文本形式呈现，定稿可在 Word 中替换为公式编辑器。
 """
 import os
+import io
+import re
+import zipfile
+import tempfile
+import pypandoc
 from docx import Document
 from docx.shared import Pt, Cm, RGBColor
 from docx.enum.text import WD_ALIGN_PARAGRAPH, WD_TAB_ALIGNMENT
 from docx.oxml.ns import qn
-from docx.oxml import OxmlElement
+from docx.oxml import OxmlElement, parse_xml
 
 BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FIG = os.path.join(BASE, 'figures')
 OUTDIR = os.path.join(BASE, 'docs')
 os.makedirs(OUTDIR, exist_ok=True)
-OUT = os.path.join(OUTDIR, '移动通信期末作业-初版.docx')
+OUT = os.environ.get('DOCX_OUT', os.path.join(OUTDIR, '移动通信期末作业-初版.docx'))
 
 CENTER = WD_ALIGN_PARAGRAPH.CENTER
 
@@ -44,16 +49,57 @@ def body(text, indent=True):
 
 
 FORMULA_N = [0]
+NS_DECL = ('xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math" '
+           'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"')
+OMML_CACHE = {}
 
 
-def formula(text):
+def latex_to_omml(latex, display):
+    """LaTeX → OMML 片段（Word/WPS 原生公式对象）。display=True 取 m:oMath 内层以配合制表位编号。"""
+    key = (latex, display)
+    if key not in OMML_CACHE:
+        tex = ('\\[' + latex + '\\]') if display else ('$' + latex + '$')
+        with tempfile.TemporaryDirectory() as td:
+            out = os.path.join(td, 'm.docx')
+            pypandoc.convert_text(tex, 'docx', format='latex', outputfile=out)
+            with open(out, 'rb') as f:
+                blob = f.read()
+        with zipfile.ZipFile(io.BytesIO(blob)) as z:
+            xml = z.read('word/document.xml').decode('utf-8')
+        m = re.search(r'<m:oMath>.*?</m:oMath>', xml, re.S)
+        if not m:
+            raise ValueError('OMML conversion failed: ' + latex)
+        frag = m.group(0)
+        if 'xmlns:m=' not in frag.split('>', 1)[0]:
+            frag = frag.replace('<m:oMath>', '<m:oMath ' + NS_DECL + '>', 1)
+        OMML_CACHE[key] = frag
+    return OMML_CACHE[key]
+
+
+def formula(latex):
+    """编号显示公式：居中 + 右侧编号 (n)，公式为 OMML 原生对象。"""
     FORMULA_N[0] += 1
     p = doc.add_paragraph()
     ts = p.paragraph_format.tab_stops
     ts.add_tab_stop(Cm(8.0), WD_TAB_ALIGNMENT.CENTER)
     ts.add_tab_stop(Cm(16.0), WD_TAB_ALIGNMENT.RIGHT)
-    r = p.add_run('\t' + text + '\t(%d)' % FORMULA_N[0])
-    r.italic = True
+    p.add_run('\t')
+    p._p.append(parse_xml(latex_to_omml(latex, True)))
+    p.add_run('\t(%d)' % FORMULA_N[0])
+    return p
+
+
+def body2(segments, indent=True):
+    """正文段：str 为普通文本，('m', latex) 为行内 OMML 公式。"""
+    p = doc.add_paragraph()
+    p.paragraph_format.line_spacing = 1.4
+    if indent:
+        p.paragraph_format.first_line_indent = Cm(0.85)
+    for seg in segments:
+        if isinstance(seg, tuple):
+            p._p.append(parse_xml(latex_to_omml(seg[1], False)))
+        else:
+            p.add_run(seg)
     return p
 
 
@@ -136,14 +182,14 @@ body('（1）空中节点：无人机搭载通信收发设备，发射功率 P_t
 body('（2）地面用户：单天线接收机，位于建筑群中，接收信号质量由瞬时信噪比 γ 决定，当 γ 低于门限 γ_th 时通信中断。', indent=False)
 body('（3）信道环境：城市环境下链路可能被建筑物遮挡。遮挡与否由仰角 θ 决定：无遮挡时链路处于 LoS 状态，衰落较轻；被遮挡时处于 NLoS 状态，附加较大穿透损耗。', indent=False)
 fig('fig1.png', '图1  UAV 对地通信系统几何模型')
-formula('l = √(H² + d²)，　θ = arctan(H/d)')
+formula(r'l=\sqrt{H^{2}+d^{2}},\quad \theta=\arctan(H/d)')
 body('图 1 中各几何参数的关系如式（1）所示：斜距 l 决定路径损耗，仰角 θ 决定 LoS/NLoS 状态概率。实线为 LoS 链路，虚线表示信号经建筑物反射/绕射到达用户的 NLoS 路径。高度 H 与水平距离 d 通过 l 与 θ 共同决定链路的大尺度衰落特性，是本文仿真的两个核心可变参数。')
 
 # ============ 三、信道模型 ============
 doc.add_heading('三、A2G 信道模型', level=1)
 doc.add_heading('3.1  LoS 概率模型', level=2)
 body('城市环境中链路处于 LoS 状态的概率随仰角增大而增大，采用 Al-Hourani 等基于 ITU-R 建筑高度统计提出的经验模型[2]，即式（2）：')
-formula('P_LoS(θ) = 1 / (1 + a·e^(−b·(θ−a)))，　P_NLoS = 1 − P_LoS')
+formula(r'P_{\mathrm{LoS}}(\theta)=\dfrac{1}{1+a\,e^{-b(\theta-a)}},\quad P_{\mathrm{NLoS}}=1-P_{\mathrm{LoS}}')
 body('其中 θ 为地面用户处的仰角（单位：度），a、b 为环境相关参数，取值见表 1。')
 tcap('表 1  环境参数（Al-Hourani, GLOBECOM 2014）')
 table([['环境', 'a', 'b', 'η_LoS (dB)', 'η_NLoS (dB)'],
@@ -153,26 +199,26 @@ table([['环境', 'a', 'b', 'η_LoS (dB)', 'η_NLoS (dB)'],
 doc.add_paragraph()
 doc.add_heading('3.2  路径损耗模型', level=2)
 body('LoS 与 NLoS 状态下的路径损耗（dB）分别如式（3）、式（4）所示：')
-formula('L_LoS = 20lg l + 20lg f₀ + 20lg(4π/c) + η_LoS')
-formula('L_NLoS = 20lg l + 20lg f₀ + 20lg(4π/c) + η_NLoS')
+formula(r'L_{\mathrm{LoS}}=20\log_{10} l+20\log_{10} f_{0}+20\log_{10}\!\left(\frac{4\pi}{c}\right)+\eta_{\mathrm{LoS}}')
+formula(r'L_{\mathrm{NLoS}}=20\log_{10} l+20\log_{10} f_{0}+20\log_{10}\!\left(\frac{4\pi}{c}\right)+\eta_{\mathrm{NLoS}}')
 body('其中 l 为收发三维斜距（m），f₀ 为载频（Hz），c 为光速，η_LoS/η_NLoS 为环境附加损耗（dB），见表 1。NLoS 状态的附加损耗远大于 LoS 状态，是城市环境中链路质量恶化的主要来源[2]。')
 doc.add_heading('3.3  接收信噪比与衰落模型', level=2)
 body('两种状态按概率混合后的平均接收功率增益（线性域）如式（5）所示：')
-formula('g = P_LoS·10^(−L_LoS/10) + P_NLoS·10^(−L_NLoS/10)')
+formula(r'g=P_{\mathrm{LoS}}\,10^{-L_{\mathrm{LoS}}/10}+P_{\mathrm{NLoS}}\,10^{-L_{\mathrm{NLoS}}/10}')
 body('其中 P_LoS、P_NLoS 由式（2）给出；g 用于表征平均信道增益，后文式（8）、式（10）按 LoS/NLoS 状态分别计算。')
 body('该信道下接收信号的输入—输出关系如式（6）所示：')
-formula('y = √(P_t/L)·h·x + n')
+formula(r'y=\sqrt{P_{t}/L}\;h\,x+n')
 body('其中 x 为发送符号（E|x|² = 1），y 为接收信号，n 为复高斯噪声（方差 N₀B），h 为小尺度衰落系数；式（6）（7）中的 L 为含路径损耗的线性功率衰减因子（即式（3）（4）损耗经 10^(L_dB/10) 换算的线性值，LoS/NLoS 状态取值不同）。由此得接收信噪比如式（7）所示：')
-formula('γ = P_t·|h|²/(L·N₀·B)')
+formula(r'\gamma=\frac{P_{t}\,|h|^{2}}{L\,N_{0}\,B}')
 body('LoS 状态下 h 服从 Rician 衰落（K = 10 dB，惯用取值），NLoS 状态下 h 服从 Rayleigh 衰落，二者均值均归一为 1。')
 doc.add_heading('3.4  中断概率', level=2)
-body('中断概率定义为接收信噪比低于门限的概率，即作业要求的基本形式 P_out = Pr(r < r_th)。当 r_th 以速率门限 R_th 给出时，由香农公式可得等价关系 C < R_th ⟺ γ < 2^(R_th) − 1，故 P_out = F_γ(2^(R_th) − 1)，F_γ(·) 为 γ 的累积分布函数。两状态混合下的闭式表达如式（8）所示：')
-formula('P_out(γ_th) = P_LoS·[1 − Q₁(√(2K), √(2(K+1)·γ_th/γ̄_LoS))] + P_NLoS·[1 − e^(−γ_th/γ̄_NLoS)]')
+body2(['中断概率定义为接收信噪比低于门限的概率，即作业要求的基本形式 ', ('m', r'P_{out}=\Pr(r<r_{th})'), '。当 ', ('m', r'r_{th}'), ' 以速率门限 ', ('m', r'R_{th}'), ' 给出时，由香农公式可得等价关系 ', ('m', r'C<R_{th}\Longleftrightarrow\gamma<2^{R_{th}}-1'), '，即 ', ('m', r'P_{out}=F_{\gamma}\!\left(2^{R_{th}}-1\right)'), '，', ('m', r'F_{\gamma}(\cdot)'), ' 为 ', ('m', r'\gamma'), ' 的累积分布函数。两状态混合下的闭式表达如式（8）所示：'])
+formula(r'P_{out}(\gamma_{th})=P_{\mathrm{LoS}}\!\left[1-Q_{1}\!\left(\sqrt{2K},\sqrt{\frac{2(K+1)\gamma_{th}}{\bar{\gamma}_{\mathrm{LoS}}}}\right)\right]+P_{\mathrm{NLoS}}\!\left[1-e^{-\gamma_{th}/\bar{\gamma}_{\mathrm{NLoS}}}\right]')
 body('其中 γ̄_LoS、γ̄_NLoS 分别为两状态下的平均接收信噪比，Q₁(·,·) 为一阶 Marcum Q 函数，K 为 Rician K 因子。')
 doc.add_heading('3.5  信道容量', level=2)
 body('由香农公式，瞬时信道容量（频谱效率）如式（9）所示；对衰落与 LoS/NLoS 状态随机性取期望，得平均容量如式（10）所示：')
-formula('C = log₂(1 + γ)　(bit/s/Hz)')
-formula('C̄ = E[ log₂(1 + γ) ]')
+formula(r'C=\log_{2}(1+\gamma)\;\;\mathrm{bit/s/Hz}')
+formula(r'\bar{C}=\mathrm{E}\!\left[\log_{2}(1+\gamma)\right]')
 body('本文采用蒙特卡洛方法（每点 1×10⁵ 次随机实现）数值计算平均容量。')
 
 # ============ 四、仿真设置与结果分析 ============
