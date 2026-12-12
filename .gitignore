@@ -1,0 +1,15 @@
+# 报告与提交包（按用户要求排除）
+docs/
+MATLAB-Result/
+
+# MATLAB 自动备份
+*.asv
+*.m~
+
+# Word/Office 临时锁文件
+~$*
+
+# 系统垃圾文件
+Thumbs.db
+desktop.ini
+.DS_Store
